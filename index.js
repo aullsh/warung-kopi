@@ -1,70 +1,142 @@
-const express = require('express');
-const { Pool } = require('pg');
+require("dotenv").config();
+
+const express = require("express");
+const path = require("path");
+const { Pool } = require("pg");
+
 const app = express();
+const PORT = process.env.PORT || 3000;
+
+if (!process.env.DATABASE_URL) {
+  console.error("DATABASE_URL belum diatur. Buat file .env dan isi DATABASE_URL.");
+  process.exit(1);
+}
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  // Aktifkan PGSSL=true untuk layanan PostgreSQL cloud yang membutuhkan SSL.
+  ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : undefined
 });
 
-app.get('/', async (req, res) => {
-  try {
-    const result = await pool.query('SELECT * FROM menu');
-    
-    // Membuat kartu menu dalam format HTML
-    const menuCards = result.rows.map(item => `
-      <div class="card">
-        <h3>${item.nama}</h3>
-        <p class="price">Rp ${item.harga.toLocaleString('id-ID')}</p>
-        <span class="category">${item.kategori}</span>
-      </div>
-    `).join('');
+app.use(express.json({ limit: "1mb" }));
+app.use(express.static(path.join(__dirname, "public")));
 
-    // Template HTML lengkap dengan CSS
-    const html = `
-      <!DOCTYPE html>
-      <html lang="id">
-      <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Warung Kopi</title>
-        <style>
-          * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-          body { background-color: #f4f4f9; color: #333; }
-          header { background-color: #2c3e50; color: white; padding: 2rem; text-align: center; }
-          header h1 { font-size: 2.5rem; }
-          header p { font-size: 1.2rem; margin-top: 0.5rem; }
-          .container { max-width: 1000px; margin: 2rem auto; padding: 0 1rem; }
-          .menu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1.5rem; }
-          .card { background: white; border-radius: 10px; padding: 1.5rem; box-shadow: 0 4px 6px rgba(0,0,0,0.1); transition: transform 0.2s; }
-          .card:hover { transform: translateY(-5px); }
-          .card h3 { color: #2c3e50; margin-bottom: 0.5rem; }
-          .price { font-size: 1.5rem; font-weight: bold; color: #e67e22; margin-bottom: 0.5rem; }
-          .category { display: inline-block; background-color: #ecf0f1; color: #7f8c8d; padding: 0.3rem 0.8rem; border-radius: 20px; font-size: 0.9rem; }
-          footer { text-align: center; padding: 2rem; color: #7f8c8d; margin-top: 2rem; }
-        </style>
-      </head>
-      <body>
-        <header>
-          <h1>Warung Kopi</h1>
-          <p>Menu Pilihan Terbaik</p>
-        </header>
-        <div class="container">
-          <div class="menu-grid">
-            ${menuCards}
-          </div>
-        </div>
-        <footer>
-          &copy; 2026 Warung Kopi. Semua hak dilindungi.
-        </footer>
-      </body>
-      </html>
-    `;
-    res.send(html);
-  } catch (err) {
-    res.status(500).send('Error: ' + err.message);
+// Mengambil seluruh menu.
+app.get("/api/menu", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, nama, harga, kategori, deskripsi, gambar_url
+       FROM menu
+       ORDER BY kategori, nama`
+    );
+    res.json(result.rows);
+  } catch (error) {
+    console.error("GET /api/menu:", error);
+    res.status(500).json({ message: "Gagal mengambil data menu." });
   }
 });
 
-app.listen(3000, '0.0.0.0', () => {
-  console.log('Running on 3000');
+// Membuat pesanan dan detailnya dalam satu transaksi.
+app.post("/api/order", async (req, res) => {
+  const { nama_pemesan, no_meja, items } = req.body || {};
+
+  if (typeof nama_pemesan !== "string" || !nama_pemesan.trim()) {
+    return res.status(400).json({ message: "Nama pemesan wajib diisi." });
+  }
+  if (typeof no_meja !== "string" && typeof no_meja !== "number") {
+    return res.status(400).json({ message: "Nomor meja wajib diisi." });
+  }
+  if (!String(no_meja).trim()) {
+    return res.status(400).json({ message: "Nomor meja wajib diisi." });
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ message: "Keranjang masih kosong." });
+  }
+  if (nama_pemesan.trim().length > 120 || String(no_meja).trim().length > 20) {
+    return res.status(400).json({ message: "Nama atau nomor meja terlalu panjang." });
+  }
+
+  // Validasi ID dan quantity di server; harga selalu diambil dari database.
+  const normalizedItems = [];
+  for (const item of items) {
+    const id = Number(item?.id);
+    const quantity = Number(item?.quantity);
+    if (!Number.isInteger(id) || id <= 0 ||
+        !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+      return res.status(400).json({
+        message: "Data item tidak valid. Quantity harus antara 1 sampai 99."
+      });
+    }
+    normalizedItems.push({ id, quantity });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const ids = [...new Set(normalizedItems.map((item) => item.id))];
+    const menuResult = await client.query(
+      "SELECT id, nama, harga FROM menu WHERE id = ANY($1::int[])",
+      [ids]
+    );
+
+    if (menuResult.rows.length !== ids.length) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ message: "Ada menu yang sudah tidak tersedia." });
+    }
+
+    const menuById = new Map(menuResult.rows.map((row) => [row.id, row]));
+    let totalHarga = 0;
+
+    const orderResult = await client.query(
+      `INSERT INTO orders (nama_pemesan, no_meja, total_harga)
+       VALUES ($1, $2, 0)
+       RETURNING id`,
+      [nama_pemesan.trim(), String(no_meja).trim()]
+    );
+    const orderId = orderResult.rows[0].id;
+
+    for (const item of normalizedItems) {
+      const menu = menuById.get(item.id);
+      const hargaSatuan = Number(menu.harga);
+      const subtotal = hargaSatuan * item.quantity;
+      totalHarga += subtotal;
+
+      await client.query(
+        `INSERT INTO order_items
+         (order_id, menu_id, quantity, harga_satuan, subtotal)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [orderId, item.id, item.quantity, hargaSatuan, subtotal]
+      );
+    }
+
+    await client.query(
+      "UPDATE orders SET total_harga = $1 WHERE id = $2",
+      [totalHarga, orderId]
+    );
+
+    await client.query("COMMIT");
+    return res.status(201).json({
+      message: "Pesanan berhasil dibuat.",
+      order_id: orderId,
+      total_harga: totalHarga
+    });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    console.error("POST /api/order:", error);
+    return res.status(500).json({ message: "Pesanan gagal disimpan. Coba lagi." });
+  } finally {
+    client.release();
+  }
+});
+
+app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+
+app.listen(PORT, () => {
+  console.log(`Warung Kopi berjalan di http://localhost:${PORT}`);
+});
+
+process.on("SIGINT", async () => {
+  await pool.end();
+  process.exit(0);
 });
