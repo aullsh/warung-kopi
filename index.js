@@ -1,142 +1,201 @@
-require("dotenv").config();
-
-const express = require("express");
-const path = require("path");
-const { Pool } = require("pg");
-
+const express = require('express');
+const { Pool } = require('pg');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-if (!process.env.DATABASE_URL) {
-  console.error("DATABASE_URL belum diatur. Buat file .env dan isi DATABASE_URL.");
-  process.exit(1);
-}
-
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  // Aktifkan PGSSL=true untuk layanan PostgreSQL cloud yang membutuhkan SSL.
-  ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : undefined
 });
 
-app.use(express.json({ limit: "1mb" }));
-app.use(express.static(path.join(__dirname, "public")));
+app.use(express.json());
 
-// Mengambil seluruh menu.
-app.get("/api/menu", async (req, res) => {
+// API untuk mengambil menu
+app.get('/api/menu', async (req, res) => {
   try {
-    const result = await pool.query(
-      `SELECT id, nama, harga, kategori, deskripsi, gambar_url
-       FROM menu
-       ORDER BY kategori, nama`
-    );
+    const result = await pool.query('SELECT * FROM menu ORDER BY kategori, nama');
     res.json(result.rows);
-  } catch (error) {
-    console.error("GET /api/menu:", error);
-    res.status(500).json({ message: "Gagal mengambil data menu." });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
-// Membuat pesanan dan detailnya dalam satu transaksi.
-app.post("/api/order", async (req, res) => {
-  const { nama_pemesan, no_meja, items } = req.body || {};
-
-  if (typeof nama_pemesan !== "string" || !nama_pemesan.trim()) {
-    return res.status(400).json({ message: "Nama pemesan wajib diisi." });
-  }
-  if (typeof no_meja !== "string" && typeof no_meja !== "number") {
-    return res.status(400).json({ message: "Nomor meja wajib diisi." });
-  }
-  if (!String(no_meja).trim()) {
-    return res.status(400).json({ message: "Nomor meja wajib diisi." });
-  }
-  if (!Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ message: "Keranjang masih kosong." });
-  }
-  if (nama_pemesan.trim().length > 120 || String(no_meja).trim().length > 20) {
-    return res.status(400).json({ message: "Nama atau nomor meja terlalu panjang." });
-  }
-
-  // Validasi ID dan quantity di server; harga selalu diambil dari database.
-  const normalizedItems = [];
-  for (const item of items) {
-    const id = Number(item?.id);
-    const quantity = Number(item?.quantity);
-    if (!Number.isInteger(id) || id <= 0 ||
-        !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
-      return res.status(400).json({
-        message: "Data item tidak valid. Quantity harus antara 1 sampai 99."
-      });
-    }
-    normalizedItems.push({ id, quantity });
-  }
-
-  const client = await pool.connect();
+// API untuk membuat pesanan
+app.post('/api/order', async (req, res) => {
+  const { nama_pemesan, no_meja, items } = req.body;
   try {
-    await client.query("BEGIN");
-
-    const ids = [...new Set(normalizedItems.map((item) => item.id))];
-    const menuResult = await client.query(
-      "SELECT id, nama, harga FROM menu WHERE id = ANY($1::int[])",
-      [ids]
-    );
-
-    if (menuResult.rows.length !== ids.length) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ message: "Ada menu yang sudah tidak tersedia." });
-    }
-
-    const menuById = new Map(menuResult.rows.map((row) => [row.id, row]));
-    let totalHarga = 0;
-
+    const client = await pool.connect();
+    await client.query('BEGIN');
     const orderResult = await client.query(
-      `INSERT INTO orders (nama_pemesan, no_meja, total_harga)
-       VALUES ($1, $2, 0)
-       RETURNING id`,
-      [nama_pemesan.trim(), String(no_meja).trim()]
+      'INSERT INTO orders (nama_pemesan, no_meja, total_harga) VALUES ($1, $2, 0) RETURNING id',
+      [nama_pemesan, no_meja]
     );
     const orderId = orderResult.rows[0].id;
-
-    for (const item of normalizedItems) {
-      const menu = menuById.get(item.id);
-      const hargaSatuan = Number(menu.harga);
-      const subtotal = hargaSatuan * item.quantity;
-      totalHarga += subtotal;
-
+    let total = 0;
+    for (const item of items) {
+      const menu = await client.query('SELECT harga FROM menu WHERE id = $1', [item.id]);
+      const harga = menu.rows[0].harga;
+      total += harga * item.quantity;
       await client.query(
-        `INSERT INTO order_items
-         (order_id, menu_id, quantity, harga_satuan, subtotal)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [orderId, item.id, item.quantity, hargaSatuan, subtotal]
+        'INSERT INTO order_items (order_id, menu_id, quantity, harga_satuan, subtotal) VALUES ($1, $2, $3, $4, $5)',
+        [orderId, item.id, item.quantity, harga, harga * item.quantity]
       );
     }
-
-    await client.query(
-      "UPDATE orders SET total_harga = $1 WHERE id = $2",
-      [totalHarga, orderId]
-    );
-
-    await client.query("COMMIT");
-    return res.status(201).json({
-      message: "Pesanan berhasil dibuat.",
-      order_id: orderId,
-      total_harga: totalHarga
-    });
-  } catch (error) {
-    await client.query("ROLLBACK");
-    console.error("POST /api/order:", error);
-    return res.status(500).json({ message: "Pesanan gagal disimpan. Coba lagi." });
-  } finally {
-    client.release();
+    await client.query('UPDATE orders SET total_harga = $1 WHERE id = $2', [total, orderId]);
+    await client.query('COMMIT');
+    res.status(201).json({ order_id: orderId, total_harga: total });
+  } catch (err) {
+    await pool.query('ROLLBACK');
+    res.status(500).json({ error: err.message });
   }
 });
 
-app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+// Halaman utama (HTML + CSS + JS dalam satu file)
+app.get('/', async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM menu ORDER BY kategori, nama');
+    const menuItems = result.rows;
 
-app.listen(PORT, () => {
-  console.log(`Warung Kopi berjalan di http://localhost:${PORT}`);
+    // Membuat kartu menu
+    const cards = menuItems.map(item => `
+      <div class="card">
+        <div class="card-image" style="background-color: #f3e5d8; display: flex; align-items: center; justify-content: center; height: 150px; color: #8b5a2b; font-size: 3rem;">☕</div>
+        <div class="card-body">
+          <span class="category">${item.kategori}</span>
+          <h3>${item.nama}</h3>
+          <p class="desc">${item.deskripsi || 'Disiapkan segar untukmu.'}</p>
+          <div class="card-footer">
+            <span class="price">Rp ${item.harga.toLocaleString('id-ID')}</span>
+            <button class="add-btn" data-id="${item.id}" data-nama="${item.nama}" data-harga="${item.harga}">+ Tambah</button>
+          </div>
+        </div>
+      </div>
+    `).join('');
+
+    const html = `
+      <!DOCTYPE html>
+      <html lang="id">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Warung Kopi</title>
+        <style>
+          * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+          body { background: #f7f1e8; color: #2b211c; }
+          header { background: #2b211c; color: #fffaf3; padding: 1.5rem; text-align: center; }
+          header h1 { font-size: 2.5rem; }
+          .container { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; display: grid; grid-template-columns: 1fr 350px; gap: 2rem; }
+          .menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.5rem; }
+          .card { background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+          .card-body { padding: 1rem; }
+          .category { background: #f1e5d8; color: #684633; padding: 0.2rem 0.6rem; border-radius: 20px; font-size: 0.7rem; font-weight: bold; text-transform: uppercase; }
+          .card h3 { margin: 0.5rem 0; font-size: 1.1rem; }
+          .desc { color: #887c72; font-size: 0.85rem; margin-bottom: 0.8rem; }
+          .card-footer { display: flex; justify-content: space-between; align-items: center; }
+          .price { font-weight: bold; color: #c68b55; }
+          .add-btn { background: #684633; color: white; border: none; padding: 0.4rem 0.8rem; border-radius: 6px; cursor: pointer; }
+          .cart { background: white; border-radius: 12px; padding: 1.5rem; box-shadow: 0 4px 12px rgba(0,0,0,0.05); height: fit-content; position: sticky; top: 2rem; }
+          .cart h2 { margin-bottom: 1rem; font-size: 1.3rem; }
+          .cart-items { margin-bottom: 1rem; max-height: 200px; overflow-y: auto; }
+          .cart-item { display: flex; justify-content: space-between; margin-bottom: 0.5rem; font-size: 0.9rem; }
+          .cart-total { display: flex; justify-content: space-between; font-weight: bold; border-top: 1px solid #eee; padding-top: 1rem; margin-bottom: 1rem; }
+          .form-group { margin-bottom: 0.8rem; }
+          .form-group input { width: 100%; padding: 0.6rem; border: 1px solid #ddd; border-radius: 6px; }
+          .checkout-btn { width: 100%; background: #684633; color: white; border: none; padding: 0.8rem; border-radius: 6px; cursor: pointer; font-weight: bold; }
+          .checkout-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+          .status { margin-top: 0.5rem; font-size: 0.85rem; text-align: center; }
+          .success { color: #55745c; }
+          .error { color: #b44336; }
+          @media (max-width: 768px) { .container { grid-template-columns: 1fr; } .cart { position: static; } }
+        </style>
+      </head>
+      <body>
+        <header><h1>Warung Kopi</h1><p>Menu Pilihan Terbaik</p></header>
+        <div class="container">
+          <div class="menu-grid" id="menu-grid">${cards}</div>
+          <div class="cart">
+            <h2>Keranjang</h2>
+            <div class="cart-items" id="cart-items"><p style="color:#999;font-size:0.9rem;">Belum ada item.</p></div>
+            <div class="cart-total"><span>Total</span><span id="cart-total">Rp 0</span></div>
+            <form id="order-form">
+              <div class="form-group"><input type="text" id="nama" placeholder="Nama Pemesan" required></div>
+              <div class="form-group"><input type="text" id="meja" placeholder="Nomor Meja" required></div>
+              <button type="submit" class="checkout-btn" id="checkout-btn" disabled>Pesan Sekarang</button>
+              <div class="status" id="status"></div>
+            </form>
+          </div>
+        </div>
+        <script>
+          let cart = [];
+          const cartItemsEl = document.getElementById('cart-items');
+          const cartTotalEl = document.getElementById('cart-total');
+          const checkoutBtn = document.getElementById('checkout-btn');
+          const statusEl = document.getElementById('status');
+
+          function renderCart() {
+            if (cart.length === 0) {
+              cartItemsEl.innerHTML = '<p style="color:#999;font-size:0.9rem;">Belum ada item.</p>';
+              cartTotalEl.textContent = 'Rp 0';
+              checkoutBtn.disabled = true;
+              return;
+            }
+            cartItemsEl.innerHTML = cart.map(item => \`
+              <div class="cart-item"><span>\${item.nama} (x\${item.quantity})</span><span>Rp \${(item.harga * item.quantity).toLocaleString('id-ID')}</span></div>
+            \`).join('');
+            const total = cart.reduce((sum, item) => sum + item.harga * item.quantity, 0);
+            cartTotalEl.textContent = \`Rp \${total.toLocaleString('id-ID')}\`;
+            checkoutBtn.disabled = false;
+          }
+
+          document.querySelectorAll('.add-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const id = btn.dataset.id;
+              const nama = btn.dataset.nama;
+              const harga = parseInt(btn.dataset.harga);
+              const existing = cart.find(i => i.id === id);
+              if (existing) existing.quantity += 1;
+              else cart.push({ id, nama, harga, quantity: 1 });
+              renderCart();
+            });
+          });
+
+          document.getElementById('order-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const nama = document.getElementById('nama').value;
+            const meja = document.getElementById('meja').value;
+            if (!nama || !meja || cart.length === 0) return;
+            checkoutBtn.disabled = true;
+            checkoutBtn.textContent = 'Mengirim...';
+            try {
+              const res = await fetch('/api/order', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ nama_pemesan: nama, no_meja: meja, items: cart.map(i => ({ id: i.id, quantity: i.quantity })) })
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'Gagal');
+              statusEl.className = 'status success';
+              statusEl.textContent = \`Pesanan #\${data.order_id} berhasil! Total Rp \${data.total_harga.toLocaleString('id-ID')}\`;
+              cart = [];
+              renderCart();
+              e.target.reset();
+            } catch (err) {
+              statusEl.className = 'status error';
+              statusEl.textContent = err.message;
+            } finally {
+              checkoutBtn.textContent = 'Pesan Sekarang';
+              checkoutBtn.disabled = false;
+            }
+          });
+        </script>
+      </body>
+      </html>
+    `;
+    res.send(html);
+  } catch (err) {
+    res.status(500).send('Error: ' + err.message);
+  }
 });
 
-process.on("SIGINT", async () => {
-  await pool.end();
-  process.exit(0);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log('Running on ' + PORT);
 });
