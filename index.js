@@ -1,3 +1,4 @@
+cat > index.js << 'EOF'
 const express = require('express');
 const { Pool } = require('pg');
 const app = express();
@@ -55,7 +56,6 @@ app.get('/', async (req, res) => {
     const result = await pool.query('SELECT * FROM menu ORDER BY kategori, nama');
     const menuItems = result.rows;
 
-    // Membuat kartu menu
     const cards = menuItems.map(item => `
       <div class="card">
         <div class="card-image" style="background-color: #f3e5d8; display: flex; align-items: center; justify-content: center; height: 150px; color: #8b5a2b; font-size: 3rem;">☕</div>
@@ -199,3 +199,4 @@ app.get('/', async (req, res) => {
 app.listen(PORT, '0.0.0.0', () => {
   console.log('Running on ' + PORT);
 });
+EOF
