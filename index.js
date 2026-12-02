@@ -1,4 +1,3 @@
-cat > index.js << 'EOF'
 const express = require('express');
 const { Pool } = require('pg');
 const app = express();
@@ -56,9 +55,16 @@ app.get('/', async (req, res) => {
     const result = await pool.query('SELECT * FROM menu ORDER BY kategori, nama');
     const menuItems = result.rows;
 
+    // Gambar stok dari Unsplash berdasarkan kategori atau nama
+    const getImageUrl = (item) => {
+      const keywords = item.kategori.toLowerCase().includes('kopi') ? 'coffee' : 
+                       item.kategori.toLowerCase().includes('makanan') ? 'pastry' : 'drink';
+      return `https://source.unsplash.com/400x300/?${keywords},${item.nama.replace(/\s+/g, '-')}`;
+    };
+
     const cards = menuItems.map(item => `
       <div class="card">
-        <div class="card-image" style="background-color: #f3e5d8; display: flex; align-items: center; justify-content: center; height: 150px; color: #8b5a2b; font-size: 3rem;">☕</div>
+        <div class="card-img" style="background-image: url('${getImageUrl(item)}'); background-size: cover; background-position: center; height: 200px;"></div>
         <div class="card-body">
           <span class="category">${item.kategori}</span>
           <h3>${item.nama}</h3>
@@ -77,41 +83,84 @@ app.get('/', async (req, res) => {
       <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Warung Kopi</title>
+        <title>Warung Kopi - Teman Terbaik Harimu</title>
+        <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Poppins:wght@300;400;600&display=swap" rel="stylesheet">
         <style>
-          * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
-          body { background: #f7f1e8; color: #2b211c; }
-          header { background: #2b211c; color: #fffaf3; padding: 1.5rem; text-align: center; }
-          header h1 { font-size: 2.5rem; }
-          .container { max-width: 1200px; margin: 2rem auto; padding: 0 1rem; display: grid; grid-template-columns: 1fr 350px; gap: 2rem; }
-          .menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.5rem; }
-          .card { background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
-          .card-body { padding: 1rem; }
-          .category { background: #f1e5d8; color: #684633; padding: 0.2rem 0.6rem; border-radius: 20px; font-size: 0.7rem; font-weight: bold; text-transform: uppercase; }
-          .card h3 { margin: 0.5rem 0; font-size: 1.1rem; }
-          .desc { color: #887c72; font-size: 0.85rem; margin-bottom: 0.8rem; }
+          :root {
+            --primary: #4A2C2A;
+            --secondary: #D4A373;
+            --bg-color: #FEFAE0;
+            --text-dark: #2B211C;
+            --text-light: #6B5B53;
+          }
+          * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
+          body { background-color: var(--bg-color); color: var(--text-dark); }
+          header { background: var(--primary); color: white; padding: 1rem 5%; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 100; }
+          header h1 { font-family: 'Playfair Display', serif; font-size: 1.8rem; }
+          nav a { color: white; text-decoration: none; margin-left: 2rem; font-size: 0.9rem; font-weight: 300; }
+          .hero { display: flex; align-items: center; justify-content: space-between; padding: 5rem 5%; background: linear-gradient(135deg, #f3e5d8 0%, #FEFAE0 100%); }
+          .hero-text { max-width: 50%; }
+          .hero-text h2 { font-family: 'Playfair Display', serif; font-size: 3.5rem; line-height: 1.2; margin-bottom: 1rem; color: var(--primary); }
+          .hero-text p { color: var(--text-light); margin-bottom: 2rem; font-size: 1.1rem; }
+          .btn-primary { background: var(--primary); color: white; padding: 0.8rem 2rem; border: none; border-radius: 5px; font-size: 1rem; cursor: pointer; text-decoration: none; display: inline-block; }
+          .hero-image { width: 45%; border-radius: 50% 20% 50% 20%; box-shadow: 20px 20px 0 var(--secondary); }
+          .about { padding: 5rem 5%; text-align: center; background: white; }
+          .about h3 { font-family: 'Playfair Display', serif; font-size: 2.5rem; color: var(--primary); margin-bottom: 1rem; }
+          .about p { max-width: 700px; margin: 0 auto; color: var(--text-light); line-height: 1.8; }
+          .menu-container { padding: 5rem 5%; }
+          .section-title { text-align: center; font-family: 'Playfair Display', serif; font-size: 2.5rem; color: var(--primary); margin-bottom: 3rem; }
+          .menu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 2rem; }
+          .card { background: white; border-radius: 15px; overflow: hidden; box-shadow: 0 10px 20px rgba(0,0,0,0.05); transition: transform 0.3s; }
+          .card:hover { transform: translateY(-10px); }
+          .card-body { padding: 1.5rem; }
+          .category { background: var(--secondary); color: var(--primary); padding: 0.2rem 0.8rem; border-radius: 20px; font-size: 0.7rem; font-weight: 600; text-transform: uppercase; }
+          .card h3 { font-family: 'Playfair Display', serif; margin: 1rem 0 0.5rem; font-size: 1.4rem; }
+          .desc { color: var(--text-light); font-size: 0.9rem; margin-bottom: 1rem; }
           .card-footer { display: flex; justify-content: space-between; align-items: center; }
-          .price { font-weight: bold; color: #c68b55; }
-          .add-btn { background: #684633; color: white; border: none; padding: 0.4rem 0.8rem; border-radius: 6px; cursor: pointer; }
-          .cart { background: white; border-radius: 12px; padding: 1.5rem; box-shadow: 0 4px 12px rgba(0,0,0,0.05); height: fit-content; position: sticky; top: 2rem; }
-          .cart h2 { margin-bottom: 1rem; font-size: 1.3rem; }
-          .cart-items { margin-bottom: 1rem; max-height: 200px; overflow-y: auto; }
-          .cart-item { display: flex; justify-content: space-between; margin-bottom: 0.5rem; font-size: 0.9rem; }
-          .cart-total { display: flex; justify-content: space-between; font-weight: bold; border-top: 1px solid #eee; padding-top: 1rem; margin-bottom: 1rem; }
-          .form-group { margin-bottom: 0.8rem; }
-          .form-group input { width: 100%; padding: 0.6rem; border: 1px solid #ddd; border-radius: 6px; }
-          .checkout-btn { width: 100%; background: #684633; color: white; border: none; padding: 0.8rem; border-radius: 6px; cursor: pointer; font-weight: bold; }
+          .price { font-weight: 600; font-size: 1.2rem; color: var(--primary); }
+          .add-btn { background: var(--primary); color: white; border: none; padding: 0.5rem 1rem; border-radius: 5px; cursor: pointer; transition: 0.2s; }
+          .add-btn:hover { background: #331e1c; }
+          .cart { background: white; border-radius: 15px; padding: 2rem; box-shadow: 0 10px 20px rgba(0,0,0,0.05); height: fit-content; position: sticky; top: 100px; }
+          .cart h2 { font-family: 'Playfair Display', serif; margin-bottom: 1.5rem; color: var(--primary); }
+          .cart-items { margin-bottom: 1.5rem; max-height: 250px; overflow-y: auto; }
+          .cart-item { display: flex; justify-content: space-between; margin-bottom: 0.8rem; font-size: 0.9rem; }
+          .cart-total { display: flex; justify-content: space-between; font-weight: 600; border-top: 1px solid #eee; padding-top: 1rem; margin-bottom: 1.5rem; font-size: 1.2rem; }
+          .form-group { margin-bottom: 1rem; }
+          .form-group input { width: 100%; padding: 0.8rem; border: 1px solid #ddd; border-radius: 5px; font-family: 'Poppins', sans-serif; }
+          .checkout-btn { width: 100%; background: var(--primary); color: white; border: none; padding: 1rem; border-radius: 5px; cursor: pointer; font-weight: 600; font-size: 1rem; }
           .checkout-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-          .status { margin-top: 0.5rem; font-size: 0.85rem; text-align: center; }
-          .success { color: #55745c; }
-          .error { color: #b44336; }
-          @media (max-width: 768px) { .container { grid-template-columns: 1fr; } .cart { position: static; } }
+          .status { margin-top: 1rem; font-size: 0.9rem; text-align: center; }
+          .success { color: #2e7d32; }
+          .error { color: #c62828; }
+          @media (max-width: 900px) { .hero { flex-direction: column; text-align: center; } .hero-text { max-width: 100%; margin-bottom: 2rem; } .hero-image { width: 80%; } }
+          @media (max-width: 768px) { .container { grid-template-columns: 1fr; } .cart { position: static; margin-top: 2rem; } }
         </style>
       </head>
       <body>
-        <header><h1>Warung Kopi</h1><p>Menu Pilihan Terbaik</p></header>
-        <div class="container">
-          <div class="menu-grid" id="menu-grid">${cards}</div>
+        <header>
+          <h1>Warung Kopi</h1>
+          <nav><a href="#home">Home</a><a href="#about">About</a><a href="#menu">Menu</a></nav>
+        </header>
+
+        <section class="hero" id="home">
+          <div class="hero-text">
+            <h2>Elevate Your Coffee Experience</h2>
+            <p>Biji kopi segar, rasa kaya, dan racikan sempurna — dikirim ke pintu Anda.</p>
+            <a href="#menu" class="btn-primary">Pesan Sekarang</a>
+          </div>
+          <img src="https://images.unsplash.com/photo-1497935586351-b67a49e012bf?ixlib=rb-4.0.3&auto=format&fit=crop&w=800&q=80" alt="Kopi" class="hero-image">
+        </section>
+
+        <section class="about" id="about">
+          <h3>Tentang Kami</h3>
+          <p>Warung Kopi kami didirikan dengan cinta untuk biji kopi lokal. Setiap cangkir diseduh dengan hati, menggunakan biji pilihan dari petani Indonesia. Kami percaya bahwa kopi bukan hanya minuman, tapi pengalaman yang menghubungkan orang.</p>
+        </section>
+
+        <div class="container menu-container" id="menu" style="display: grid; grid-template-columns: 1fr 350px; gap: 3rem; max-width: 1400px; margin: 0 auto;">
+          <div>
+            <h2 class="section-title" style="text-align: left; margin-bottom: 2rem;">Menu Pilihan</h2>
+            <div class="menu-grid" id="menu-grid">${cards}</div>
+          </div>
           <div class="cart">
             <h2>Keranjang</h2>
             <div class="cart-items" id="cart-items"><p style="color:#999;font-size:0.9rem;">Belum ada item.</p></div>
@@ -124,6 +173,7 @@ app.get('/', async (req, res) => {
             </form>
           </div>
         </div>
+
         <script>
           let cart = [];
           const cartItemsEl = document.getElementById('cart-items');
@@ -199,4 +249,3 @@ app.get('/', async (req, res) => {
 app.listen(PORT, '0.0.0.0', () => {
   console.log('Running on ' + PORT);
 });
-EOF
